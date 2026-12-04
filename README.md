@@ -475,6 +475,8 @@ notifications are drained later.
 interval schedules one deferred enqueue when the interval expires; later notifications do not postpone
 it. An idle listener keeps the `listener_wait_timeout_s` fallback interval (30 seconds by default).
 If enqueueing fails, the deferred request survives the existing error reporting and reconnect retry.
+The `search_engine.postgres_outbox.listener_fallback` event covers both idle polling and deferred
+notification wakeups; its count alone does not measure missed notifications.
 
 PostgreSQL outbox sync is disabled by default:
 

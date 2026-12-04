@@ -290,7 +290,7 @@ module SearchEngine
       attr_accessor :batch_sizes
       # @return [Integer] maximum processing attempts before leaving an event failed
       attr_accessor :max_attempts
-      # @return [Integer] notification enqueue and listener reconnect interval in seconds
+      # @return [Integer] notification enqueue, reconnect backoff base, and advisory-lock retry interval in seconds
       attr_accessor :poll_interval_s
       # @return [Integer] idle listener timeout before fallback enqueue, in seconds
       attr_accessor :listener_wait_timeout_s
