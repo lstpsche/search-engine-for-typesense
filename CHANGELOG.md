@@ -1,5 +1,12 @@
 # Changelog
 
+## 30.9.4
+
+- Wake deferred PostgreSQL outbox drains when the notification throttle expires, even when no further
+  notification arrives. Notification bursts do not postpone the pending wakeup.
+- Preserve pending listener wakeups across reconnects and enqueue failures while keeping idle polling.
+- Clarify listener fallback events and retry intervals, and restore autoloaded job constants after tests.
+
 ## 30.9.3
 
 - Preserve tenant filters and scoped clients across searches and bulk writes. Reject ambiguous literals,
