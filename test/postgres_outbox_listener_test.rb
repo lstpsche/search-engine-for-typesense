@@ -91,6 +91,38 @@ class PostgresOutboxListenerTest < Minitest::Test
     end
   end
 
+  class TimedRawConnection
+    attr_reader :now
+    attr_accessor :on_finish
+
+    def initialize(events:, finish_at:)
+      @events = events.dup
+      @finish_at = finish_at
+      @now = 0.0
+    end
+
+    def wait_for_notify(timeout)
+      deadline = [@now + timeout, @finish_at].min
+      event = @events.first
+      if event && event.fetch(:at) <= deadline
+        @events.shift
+        @now = [@now, event.fetch(:at)].max
+        raise event.fetch(:error) if event.key?(:error)
+
+        yield('search_engine_outbox', 1, 'event')
+        return 'search_engine_outbox'
+      end
+
+      @now = deadline
+      on_finish.call if @now >= @finish_at
+      nil
+    end
+
+    def advance(seconds)
+      @now += seconds
+    end
+  end
+
   def setup
     @previous_delivery_targets = SearchEngine.config.postgres_outbox.delivery_targets
     SearchEngine.config.postgres_outbox.delivery_targets = -> { [] }
@@ -152,6 +184,65 @@ class PostgresOutboxListenerTest < Minitest::Test
     listener.send(:enqueue_drain)
 
     assert_equal 1, drain_job.calls
+  end
+
+  def test_final_throttled_notification_enqueues_when_poll_interval_expires
+    enqueued_at = run_timed_listener(events: [{ at: 0 }, { at: 0.2 }], finish_at: 40)
+
+    assert_equal [0, 5, 35], enqueued_at
+  end
+
+  def test_notification_bursts_coalesce_without_postponing_deferred_enqueue
+    events = [0, 0.1, 0.2, 4.9, 5.1, 9.9].map { |at| { at: at } }
+    enqueued_at = run_timed_listener(events: events, finish_at: 11)
+
+    assert_equal [0, 5, 10], enqueued_at
+  end
+
+  def test_notification_at_throttle_deadline_does_not_duplicate_deferred_enqueue
+    enqueued_at = run_timed_listener(events: [{ at: 0 }, { at: 0.2 }, { at: 5 }], finish_at: 6)
+
+    assert_equal [0, 5], enqueued_at
+  end
+
+  def test_unthrottled_notification_preserves_idle_fallback_interval
+    enqueued_at = run_timed_listener(events: [{ at: 0 }], finish_at: 31)
+
+    assert_equal [0, 30], enqueued_at
+  end
+
+  def test_shorter_idle_timeout_still_bypasses_notification_throttle
+    enqueued_at = run_timed_listener(
+      events: [{ at: 0 }, { at: 0.5 }], finish_at: 5, wait_timeout_s: 2
+    )
+
+    assert_equal [0, 2.5, 4.5], enqueued_at
+  end
+
+  def test_deferred_enqueue_survives_reconnection_after_its_deadline
+    enqueued_at = run_timed_listener(
+      events: [{ at: 0 }, { at: 0.2 }, { at: 1, error: RuntimeError.new('connection lost') }],
+      finish_at: 8
+    )
+
+    assert_equal [0, 6], enqueued_at
+  end
+
+  def test_failed_deferred_enqueue_is_retried_after_reconnection
+    attempts = []
+    enqueued_at = run_timed_listener(events: [{ at: 0 }, { at: 0.2 }], finish_at: 12) do |at|
+      attempts << at
+      raise 'queue unavailable' if attempts.size == 2
+    end
+
+    assert_equal [0, 5, 10], attempts
+    assert_equal [0, 10], enqueued_at
+  end
+
+  def test_stop_prevents_deferred_enqueue
+    enqueued_at = run_timed_listener(events: [{ at: 0 }, { at: 0.2 }], finish_at: 1)
+
+    assert_equal [0], enqueued_at
   end
 
   def test_enqueue_drain_delegates_to_explicit_drain_enqueuer
@@ -254,6 +345,7 @@ class PostgresOutboxListenerTest < Minitest::Test
     drain_job: FakeDrainJob.new,
     drain_enqueuer: nil,
     advisory_lock: false,
+    wait_timeout_s: 0.01,
     poll_interval_s: 0.01,
     sleeper: ->(_seconds) {}
   )
@@ -262,12 +354,32 @@ class PostgresOutboxListenerTest < Minitest::Test
       drain_job: drain_job,
       drain_enqueuer: drain_enqueuer,
       channel: 'search_engine_outbox',
-      wait_timeout_s: 0.01,
+      wait_timeout_s: wait_timeout_s,
       poll_interval_s: poll_interval_s,
       advisory_lock: advisory_lock,
       advisory_lock_key: 1_658_021_551,
       sleeper: sleeper
     )
+  end
+
+  def run_timed_listener(events:, finish_at:, wait_timeout_s: 30)
+    raw = TimedRawConnection.new(events: events, finish_at: finish_at)
+    drain_enqueuer = FakeDrainEnqueuer.new
+    listener = build_listener(
+      raw: raw, drain_enqueuer: drain_enqueuer, wait_timeout_s: wait_timeout_s,
+      poll_interval_s: 5, sleeper: raw.method(:advance)
+    )
+    raw.on_finish = -> { listener.stop }
+    enqueued_at = []
+    enqueue = lambda do
+      yield(raw.now) if block_given?
+      enqueued_at << raw.now
+    end
+
+    listener.stub(:monotonic_time, -> { raw.now }) do
+      drain_enqueuer.stub(:enqueue_all, enqueue) { listener.send(:run) }
+    end
+    enqueued_at
   end
 
   def wait_until

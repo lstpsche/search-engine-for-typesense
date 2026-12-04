@@ -13,7 +13,7 @@ module SearchEngine
       # @param drain_enqueuer [#enqueue_all, nil] enqueue coordinator for drain jobs
       # @param channel [String] PostgreSQL notification channel
       # @param wait_timeout_s [Numeric] wait timeout for LISTEN notifications
-      # @param poll_interval_s [Numeric] fallback/retry polling interval
+      # @param poll_interval_s [Numeric] notification enqueue and reconnect retry interval
       # @param advisory_lock [Boolean] whether to guard this listener with a PostgreSQL advisory lock
       # @param advisory_lock_key [Integer, nil] optional explicit advisory lock key
       # @param sleeper [#call] injectable sleep hook for tests
@@ -41,6 +41,7 @@ module SearchEngine
         @stop_requested = false
         @thread = nil
         @last_enqueue_at = nil
+        @enqueue_pending = false
       end
 
       # Start the listener thread.
@@ -132,7 +133,7 @@ module SearchEngine
       end
 
       def wait_for_notification(connection)
-        raw_connection(connection).wait_for_notify(wait_timeout_s) do |notify_channel, _pid, payload|
+        raw_connection(connection).wait_for_notify(notification_wait_timeout) do |notify_channel, _pid, payload|
           next if stop_requested?
 
           instrument(
@@ -141,6 +142,15 @@ module SearchEngine
             payload: truncate(payload)
           ) {}
           enqueue_drain
+        end
+      end
+
+      def notification_wait_timeout
+        @mutex.synchronize do
+          next wait_timeout_s unless @enqueue_pending
+
+          remaining = @last_enqueue_at + poll_interval_s - monotonic_time
+          [[remaining, 0].max, wait_timeout_s].min
         end
       end
 
@@ -192,9 +202,11 @@ module SearchEngine
       end
 
       def enqueue_drain(force: false)
+        @mutex.synchronize { @enqueue_pending = true }
         return if enqueue_throttled?(force: force)
 
         drain_enqueuer.enqueue_all
+        @mutex.synchronize { @enqueue_pending = false }
       end
 
       def enqueue_throttled?(force:)
