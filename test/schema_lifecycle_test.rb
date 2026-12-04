@@ -640,7 +640,8 @@ class SchemaLifecycleTest < Minitest::Test
   end
 
   def test_async_partition_missing_job_returns_failed_result_before_inline_work
-    removed_job = SearchEngine.send(:remove_const, :IndexPartitionJob)
+    removed_job = SearchEngine::IndexPartitionJob
+    SearchEngine.send(:remove_const, :IndexPartitionJob)
     indexer_called = false
 
     SearchEngine.config.indexer.partition_execution = :active_job
