@@ -13,7 +13,7 @@ module SearchEngine
       # @param drain_enqueuer [#enqueue_all, nil] enqueue coordinator for drain jobs
       # @param channel [String] PostgreSQL notification channel
       # @param wait_timeout_s [Numeric] wait timeout for LISTEN notifications
-      # @param poll_interval_s [Numeric] notification enqueue and reconnect retry interval
+      # @param poll_interval_s [Numeric] notification enqueue, reconnect backoff base, and advisory-lock retry interval
       # @param advisory_lock [Boolean] whether to guard this listener with a PostgreSQL advisory lock
       # @param advisory_lock_key [Integer, nil] optional explicit advisory lock key
       # @param sleeper [#call] injectable sleep hook for tests
