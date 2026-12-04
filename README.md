@@ -471,6 +471,11 @@ The flow is:
 truth. Run the listener in a process lifecycle you control, and keep fallback polling enabled so missed
 notifications are drained later.
 
+`poll_interval_s` limits notification-driven enqueue frequency. A notification received within that
+interval schedules one deferred enqueue when the interval expires; later notifications do not postpone
+it. An idle listener keeps the `listener_wait_timeout_s` fallback interval (30 seconds by default).
+If enqueueing fails, the deferred request survives the existing error reporting and reconnect retry.
+
 PostgreSQL outbox sync is disabled by default:
 
 ```ruby
